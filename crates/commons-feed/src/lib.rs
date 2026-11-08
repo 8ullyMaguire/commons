@@ -59,6 +59,13 @@ pub struct FeedEntry {
     /// Display name of the person who made it.
     pub author: Option<String>,
     pub published: Option<DateTime<Utc>>,
+    /// Free-form labels a reader can filter on, in the format's own vocabulary: `<category term>` in
+    /// Atom, `<category>` in RSS 2.0 and `tags` in JSON Feed.
+    ///
+    /// Added because suki's feed marks each entry's rating here and a reader uses it to hide what it
+    /// does not want — a booru-specific word in a generic slot, which is why it is a list of strings
+    /// and not a `rating`. Empty is the common case; the renderers emit nothing at all for it.
+    pub categories: Vec<String>,
 }
 
 /// Escape the five predefined XML entities, and drop characters that are illegal in XML 1.0.
@@ -256,6 +263,12 @@ pub fn rss2(meta: &FeedMeta, entries: &[FeedEntry]) -> String {
         if let Some(author) = &entry.author {
             xml.push_str(&format!("<author>{}</author>\n", escape_xml(author)));
         }
+        for category in &entry.categories {
+            xml.push_str(&format!(
+                "<category>{}</category>\n",
+                escape_xml(category)
+            ));
+        }
         if let Some(published) = entry.published {
             xml.push_str(&format!(
                 "<pubDate>{}</pubDate>\n",
@@ -322,6 +335,12 @@ pub fn atom(meta: &FeedMeta, entries: &[FeedEntry]) -> String {
                 escape_xml(author)
             ));
         }
+        for category in &entry.categories {
+            xml.push_str(&format!(
+                "<category term=\"{}\"/>\n",
+                escape_xml(category)
+            ));
+        }
         if let Some(body) = &entry.summary {
             xml.push_str(&format!(
                 "<summary>{}</summary>\n",
@@ -358,6 +377,9 @@ pub fn json_feed(meta: &FeedMeta, entries: &[FeedEntry]) -> String {
             }
             if let Some(author) = &entry.author {
                 item["authors"] = json!([{ "name": author }]);
+            }
+            if !entry.categories.is_empty() {
+                item["tags"] = json!(entry.categories);
             }
             item
         })
@@ -404,6 +426,7 @@ mod tests {
             summary: Some("# Title\n**bold** `code` a & b".into()),
             author: Some("someone".into()),
             published: Some(Utc.with_ymd_and_hms(2026, 10, 29, 12, 0, 0).unwrap()),
+            categories: vec!["s".into(), "a & b".into()],
         }
     }
 
@@ -609,6 +632,32 @@ mod tests {
         assert!(xml.contains("<updated>2026-10-29T12:00:00Z</updated>"));
         assert!(xml.contains("<id>https://example.invalid/</id>"));
         assert!(xml.contains("<name>someone</name>"));
+    }
+
+    /// A category is the one field a reader filters on, so it has to survive all three formats — and
+    /// the value is escaped in each. suki marks an entry's rating here and a reader hides what it does
+    /// not want; a category that the renderer dropped would silently re-offer the entries.
+    #[test]
+    fn a_category_reaches_every_format_and_is_escaped() {
+        let xml = atom(&meta(), &[entry()]);
+        quick_xml_stub::Reader::new(&xml).check().expect("atom xml");
+        assert!(xml.contains(r#"<category term="s"/>"#), "{xml}");
+        assert!(xml.contains(r#"<category term="a &amp; b"/>"#), "{xml}");
+
+        let xml = rss2(&meta(), &[entry()]);
+        quick_xml_stub::Reader::new(&xml).check().expect("rss xml");
+        assert!(xml.contains("<category>s</category>"), "{xml}");
+        assert!(xml.contains("<category>a &amp; b</category>"), "{xml}");
+
+        let json = json_feed(&meta(), &[entry()]);
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("json feed");
+        assert_eq!(parsed["items"][0]["tags"], serde_json::json!(["s", "a & b"]));
+
+        // No categories is the common case and emits nothing at all.
+        let mut bare = entry();
+        bare.categories.clear();
+        let xml = atom(&meta(), &[bare]);
+        assert!(!xml.contains("<category"), "{xml}");
     }
 
     /// An undated feed still produces a valid Atom document; the epoch is the honest placeholder.
