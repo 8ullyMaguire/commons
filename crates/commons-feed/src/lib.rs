@@ -43,6 +43,13 @@ pub struct FeedMeta {
     pub language: Option<String>,
     /// The feed's own absolute URL, for `atom:link rel="self"`. Readers use it to dedupe subscriptions.
     pub self_url: Option<String>,
+    /// The feed's `<id>`, when it is not the site's URL.
+    ///
+    /// Atom requires an `<id>` and a reader may key a subscription on it, so the default (`link`) is right for a feed
+    /// that has never been published under another address and wrong for one that has: moving the id tells a reader
+    /// this is a different feed, and every subscription starts over with a full re-read. A product that already
+    /// published `<id>` before adopting this crate sets it here.
+    pub id: Option<String>,
 }
 
 /// One item. `id` and `link` are separate because they are allowed to differ: an entry's id may be a
@@ -311,7 +318,10 @@ pub fn atom(meta: &FeedMeta, entries: &[FeedEntry]) -> String {
             escape_xml(self_url)
         ));
     }
-    xml.push_str(&format!("<id>{}</id>\n", escape_xml(&meta.link)));
+    xml.push_str(&format!(
+        "<id>{}</id>\n",
+        escape_xml(meta.id.as_deref().unwrap_or(&meta.link))
+    ));
     xml.push_str(&format!("<updated>{}</updated>\n", rfc3339(updated)));
     if let Some(lang) = &meta.language {
         xml.push_str(&format!("<language>{}</language>\n", escape_xml(lang)));
@@ -415,6 +425,7 @@ mod tests {
             description: Some("a community feed".into()),
             language: Some("en".into()),
             self_url: Some("https://example.invalid/rss".into()),
+            id: None,
         }
     }
 
@@ -658,6 +669,28 @@ mod tests {
         bare.categories.clear();
         let xml = atom(&meta(), &[bare]);
         assert!(!xml.contains("<category"), "{xml}");
+    }
+
+    /// `<id>` defaults to the site, and a product that has already published one sets it.
+    ///
+    /// A reader may key a subscription on the id, so a feed that changes it is a feed the reader re-reads from scratch.
+    /// The default is right for a new feed and wrong for an old one, which is why it is a field and not a rule.
+    #[test]
+    fn the_feed_id_is_the_link_unless_the_product_names_one() {
+        let xml = atom(&meta(), &[entry()]);
+        assert!(xml.contains("<id>https://example.invalid/</id>"), "{xml}");
+
+        let mut published = meta();
+        published.id = Some("https://example.invalid/rss".into());
+        let xml = atom(&published, &[entry()]);
+        assert!(
+            xml.contains("<id>https://example.invalid/rss</id>"),
+            "the id the product published survives adoption: {xml}"
+        );
+        assert!(
+            xml.contains(r#"<link href="https://example.invalid/"/>"#),
+            "and the site is still the link: {xml}"
+        );
     }
 
     /// An undated feed still produces a valid Atom document; the epoch is the honest placeholder.
