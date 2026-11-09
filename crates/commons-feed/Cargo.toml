@@ -12,3 +12,7 @@ license.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
+
+[dev-dependencies]
+# The reader we round-trip against. A serialiser proved only by `contains("...")` is a string assertion, not a document.
+feed-rs = "3"

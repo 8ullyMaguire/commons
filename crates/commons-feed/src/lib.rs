@@ -304,7 +304,17 @@ pub fn atom(meta: &FeedMeta, entries: &[FeedEntry]) -> String {
     let mut xml = String::with_capacity(4096);
     xml.push_str(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
     xml.push('\n');
-    xml.push_str(r#"<feed xmlns="http://www.w3.org/2005/Atom">"#);
+    // `xml:lang`, not a `<language>` element: Atom has no such element, so the one this renderer used to emit was
+    // ignored by every reader while looking correct in the source. RSS 2.0 does have `<channel><language>`, so that arm
+    // keeps it — the two formats disagree here and that is the formats' business, not a bug to unify away.
+    match &meta.language {
+        Some(lang) => {
+            xml.push_str(r#"<feed xmlns="http://www.w3.org/2005/Atom" xml:lang=""#);
+            xml.push_str(&escape_xml(lang));
+            xml.push_str(r#"">"#);
+        }
+        None => xml.push_str(r#"<feed xmlns="http://www.w3.org/2005/Atom">"#),
+    }
     xml.push('\n');
     xml.push_str(&format!("<title>{}</title>\n", escape_xml(&meta.title)));
     xml.push_str(&format!(
@@ -323,9 +333,6 @@ pub fn atom(meta: &FeedMeta, entries: &[FeedEntry]) -> String {
         escape_xml(meta.id.as_deref().unwrap_or(&meta.link))
     ));
     xml.push_str(&format!("<updated>{}</updated>\n", rfc3339(updated)));
-    if let Some(lang) = &meta.language {
-        xml.push_str(&format!("<language>{}</language>\n", escape_xml(lang)));
-    }
 
     for entry in entries {
         xml.push_str("<entry>\n");
@@ -639,7 +646,7 @@ mod tests {
     fn atom_is_well_formed_and_carries_the_required_elements() {
         let xml = atom(&meta(), &[entry()]);
         quick_xml_stub::Reader::new(&xml).check().expect("atom xml");
-        assert!(xml.contains("<feed xmlns=\"http://www.w3.org/2005/Atom\">"));
+        assert!(xml.contains("<feed xmlns=\"http://www.w3.org/2005/Atom\""), "the Atom namespace, with or without xml:lang: {xml}");
         assert!(xml.contains("<updated>2026-10-29T12:00:00Z</updated>"));
         assert!(xml.contains("<id>https://example.invalid/</id>"));
         assert!(xml.contains("<name>someone</name>"));
@@ -728,5 +735,51 @@ mod tests {
         let out = json_feed(&meta(), &[e]);
         let doc: Value = serde_json::from_str(&out).expect("json feed parses");
         assert_eq!(doc["items"][0]["title"], "he said \"hi\"\nand left");
+    }
+
+    /// RFC 4287 gives `atom:feed` an *interleaved* content model (`&`, not `,`), so element order is free — which is why
+    /// this renderer is hand-built and stayed that way (ADR 0017 amendment). What is not free is the vocabulary: Atom has
+    /// no `<language>` element, so the language must be `xml:lang`. That was the real defect, and it is what this asserts.
+    #[test]
+    fn atom_carries_the_language_as_an_attribute_not_an_element() {
+        let xml = atom(&meta(), &[entry()]);
+        assert!(xml.contains(r#"xml:lang="en""#), "{xml}");
+        assert!(!xml.contains("<language>"), "Atom has no <language> element\n{xml}");
+    }
+
+    /// Generate, parse, compare: the assertion that proves a document rather than a string. `feed-rs` is the reader class
+    /// the estate's feeds are consumed by.
+    #[test]
+    fn atom_round_trips_through_a_reader() {
+        let xml = atom(&meta(), &[entry()]);
+        let parsed = feed_rs::parser::parse(xml.as_bytes()).expect("the emitted Atom parses");
+        assert_eq!(parsed.title.expect("a title").content, "WhiteBois — c/rust");
+        assert_eq!(parsed.entries.len(), 1);
+        let item = &parsed.entries[0];
+        assert_eq!(item.id, "https://example.invalid/post/42");
+        let summary = item.summary.as_ref().map(|text| text.content.clone()).unwrap_or_default();
+        assert!(summary.contains("bold"), "the summary survived: {summary}");
+        assert!(!summary.contains("**"), "markdown was flattened: {summary}");
+        assert_eq!(item.categories.len(), 2);
+    }
+
+    /// A body written to break a serialiser: a CDATA terminator, two characters XML 1.0 forbids even when escaped, and a
+    /// non-BMP emoji. `escape_xml` drops the illegal ones by design; measured 2026-11-09, `atom_syndication` + quick-xml
+    /// does **not** — which is why this renderer was not swapped for it.
+    #[test]
+    fn a_hostile_body_still_produces_a_parseable_document() {
+        let mut hostile = entry();
+        hostile.title = "the ]]> problem".into();
+        hostile.summary = Some("before ]]> after \u{0}\u{8} emoji 🎪 end".into());
+        let xml = atom(&meta(), &[hostile]);
+
+        let parsed = feed_rs::parser::parse(xml.as_bytes()).expect("a ]]>-bearing body must still parse");
+        let item = &parsed.entries[0];
+        let title = item.title.as_ref().map(|text| text.content.clone()).unwrap_or_default();
+        assert!(title.contains("]]>"), "a terminator in text is legal once escaped: {title}");
+        let summary = item.summary.as_ref().map(|text| text.content.clone()).unwrap_or_default();
+        assert!(summary.contains("before") && summary.contains("after"), "{summary}");
+        assert!(!summary.contains('\u{0}') && !summary.contains('\u{8}'), "a C0 control must be dropped: {summary}");
+        assert!(summary.contains('🎪'), "a non-BMP character is legal XML and must survive: {summary}");
     }
 }
