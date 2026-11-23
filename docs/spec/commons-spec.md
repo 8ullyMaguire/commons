@@ -313,6 +313,14 @@ relations, and instantiated twice:
   require a database server, and a desktop app that needs "start postgres
   first" is a desktop app nobody runs.
 
+**Scope decision, 2026-11-23 (delegated best judgement).** Commons has no deployment, so paying for two engines
+now is a tax with no payer. **Library mode is the only active target.** Index mode stays specified as the eventual
+hosted shape, but no new migration, test matrix branch or code path is added for it until a named deployment is
+committed with a host, a database owner and a backup path. Reopening index mode requires that commitment in the same
+change as the work. The two-engine parity tests already written stay as guards, not as a reason to keep building
+both sides. This decision closes the estate review's "dual-engine tax before one deployment" row without deleting
+the design.
+
 The consequence to accept: two SQL dialects, and the portable-subset discipline
 of §15.2. One logical schema, two physical ones, and a migration suite that
 proves they agree (Phase 0, §17).
